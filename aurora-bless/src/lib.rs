@@ -4,7 +4,7 @@ use apple_nvram::{mtd, nvram_parse, window::WriteWindow, VarType};
 use gpt::{disk::LogicalBlockSize, GptConfig};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::BTreeMap,
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom},
     ops::Deref,
@@ -333,11 +333,11 @@ fn trim_zeroes(s: &[u8]) -> &[u8] {
     s
 }
 
-fn scan_volume<T: Read + Seek>(disk: &mut T) -> io::Result<HashMap<Uuid, Vec<Volume>>> {
+fn scan_volume<T: Read + Seek>(disk: &mut T) -> io::Result<BTreeMap<Uuid, Vec<Volume>>> {
     let mut sb = NxSuperblock::new();
     disk.read_exact(sb.get_buf())?;
     if sb.magic() != NxSuperblock::MAGIC {
-        return Ok(HashMap::new());
+        return Ok(BTreeMap::new());
     }
     let block_size_u32 = validate_block_size(sb.block_size())?;
     let block_size = block_size_u32 as u64;
@@ -376,7 +376,7 @@ fn scan_volume<T: Read + Seek>(disk: &mut T) -> io::Result<HashMap<Uuid, Vec<Vol
     let omap = OmapPhys(&omap_bytes);
     let mut node_bytes = vec![0; block_size_u32 as usize];
     pread(disk, block_offset(omap.tree_oid(), block_size)?, &mut node_bytes)?;
-    let mut vgs_found = HashMap::<Uuid, Vec<Volume>>::new();
+    let mut vgs_found = BTreeMap::<Uuid, Vec<Volume>>::new();
     let mut asb_bytes = vec![0; block_size_u32 as usize];
     for i in 0..NxSuperblock::MAX_FILE_SYSTEMS {
         let fs_id = sb.fs_oid(i);
@@ -924,6 +924,30 @@ mod tests {
         assert_eq!(vgs.len(), 2, "expected both volume groups, got {vgs:?}");
         assert_eq!(vgs[&vg_a][0].name, "Macintosh HD");
         assert_eq!(vgs[&vg_b][0].name, "Second OS");
+    }
+
+    #[test]
+    fn scan_volume_lists_volume_groups_in_a_fixed_order() {
+        // --set-boot takes the number an earlier --list-volumes printed.
+        const N: usize = 8;
+        let mut nx = make_nx_block(4096, 1, 0, 0, 1, 0x400);
+        let mut omap = Vec::new();
+        let mut img = vec![0u8; (3 + N) * 4096];
+        for i in 0..N {
+            let (oid, blk) = (0x400 + i, 3 + i);
+            write_u64(&mut nx, 184 + 8 * i, oid as u64);
+            omap.push((oid as u64, blk as u64));
+            let vg = Uuid::from_u128((N - i) as u128);
+            img[blk * 4096..(blk + 1) * 4096]
+                .copy_from_slice(&make_apfs_sb_block("macOS", vg, VOL_ROLE_SYSTEM));
+        }
+        img[0..4096].copy_from_slice(&nx);
+        img[4096..2 * 4096].copy_from_slice(&make_omap_block(2));
+        img[2 * 4096..3 * 4096].copy_from_slice(&make_omap_leaf_node(&omap));
+
+        let vgs = scan_volume(&mut io::Cursor::new(img)).unwrap();
+        let order: Vec<u128> = vgs.into_iter().map(|(vg, _)| vg.as_u128()).collect();
+        assert_eq!(order, (1..=N as u128).collect::<Vec<_>>());
     }
 
     #[test]
