@@ -34,6 +34,13 @@ pub const BACKLIGHT: &str = "apple-panel-bl";
 /// verbatim down to 1 nit so dark-room levels survive reboots.
 pub const RESTORE_FLOOR_PERCENT: u32 = 5;
 
+/// How long a level must be stable before it is stored, in seconds.
+pub const DEBOUNCE_SEC: u64 = 5;
+/// The least time between two stores, in seconds. Where the screen follows the
+/// light sensor the level changes all day, and only the last one matters at
+/// the next boot: that one is stored when the service stops.
+pub const MIN_INTERVAL_SEC: u64 = 3600;
+
 #[derive(Debug)]
 pub enum Error {
     Io(io::Error),
@@ -360,6 +367,30 @@ mod tests {
         for w in writes.windows(2) {
             assert!(w[1].0 - w[0].0 >= Duration::from_secs(60));
         }
+    }
+
+    #[test]
+    fn a_day_of_automatic_brightness_writes_once_an_hour() {
+        let t = Instant::now();
+        let mut l = Limiter::new(
+            Duration::from_secs(DEBOUNCE_SEC),
+            Duration::from_secs(MIN_INTERVAL_SEC),
+            Some(140),
+        );
+        let mut writes = 0;
+        // The light sensor moves the level every 90 s.
+        for s in 0..24 * 3600u64 {
+            let now = t + Duration::from_secs(s);
+            l.observe(41 + (s / 90 % 50) as u32, now);
+            if let Some(v) = l.due(now) {
+                writes += 1;
+                l.wrote(v, now, true);
+            }
+        }
+        assert!((1..=24).contains(&writes), "{writes} writes");
+        // The level at shutdown is still the one that gets stored.
+        l.observe(99, t + Duration::from_secs(24 * 3600));
+        assert_eq!(l.flush(), Some(99));
     }
 
     #[test]

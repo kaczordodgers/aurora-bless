@@ -10,7 +10,7 @@ use std::{
 
 use aurora_panel_nits::{
     clamp_restore, is_read_only, read_nits, savable, store_nits, Backlight, Limiter, BACKLIGHT,
-    DEVICE,
+    DEBOUNCE_SEC, DEVICE, MIN_INTERVAL_SEC,
 };
 use nix::{
     poll::{poll, PollFd, PollFlags, PollTimeout},
@@ -28,7 +28,7 @@ const USAGE: &str = "usage: aurora-panel-nits [--device PATH] [--backlight NAME]
            and once more on exit
 
 Environment (watch): AURORA_PANEL_NITS_DEBOUNCE_SEC (default 5),
-AURORA_PANEL_NITS_MIN_INTERVAL_SEC (default 60).";
+AURORA_PANEL_NITS_MIN_INTERVAL_SEC (default 3600).";
 
 /// Marks that this boot's panel level came from NVRAM.
 const RESTORED: &str = "/run/aurora-panel-nits.restored";
@@ -169,8 +169,8 @@ fn save(args: &Args, bl: &Backlight) -> bool {
 }
 
 fn watch(args: &Args, bl: &Backlight) -> bool {
-    let debounce = env_secs("AURORA_PANEL_NITS_DEBOUNCE_SEC", 5);
-    let interval = env_secs("AURORA_PANEL_NITS_MIN_INTERVAL_SEC", 60);
+    let debounce = env_secs("AURORA_PANEL_NITS_DEBOUNCE_SEC", DEBOUNCE_SEC);
+    let interval = env_secs("AURORA_PANEL_NITS_MIN_INTERVAL_SEC", MIN_INTERVAL_SEC);
 
     let mut mask = SigSet::empty();
     for s in [Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP] {

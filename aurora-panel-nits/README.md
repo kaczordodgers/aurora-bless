@@ -18,8 +18,10 @@ The boot loader lights the panel at the level in the NVRAM variable
   so it cannot boot to an unlit panel; without the variable the kernel's level
   is kept. It then stores the level the user
   picks. A level is written once it has been stable for 5 s, no sooner than
-  60 s after the previous write, and once more when the service stops
-  (shutdown). Blanked or zero levels are not stored.
+  an hour after the previous write, and once more when the service stops
+  (shutdown). So a level that follows the light sensor all day is not written
+  each time; only a Mac that loses power can start at a level up to an hour
+  old. Blanked or zero levels are not stored.
   `AURORA_PANEL_NITS_DEBOUNCE_SEC` and `AURORA_PANEL_NITS_MIN_INTERVAL_SEC`
   in `/etc/default/aurora-panel-nits` change the two times.
 - `restore` sets the stored level, once per boot.
