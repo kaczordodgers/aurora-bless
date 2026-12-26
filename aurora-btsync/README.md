@@ -23,6 +23,9 @@ bluetoothd is up, and `aurora-btsync-connect.service`, which runs
 ## What sync does
 
 - A device in NVRAM that BlueZ does not know gets a new `info` file.
+- A device that was synced and then removed on Linux stays removed until
+  macOS pairs it again. To get it back earlier, delete its line in
+  `/var/lib/aurora-btsync/devices` and sync again.
 - A device BlueZ already knows gets its key groups replaced (`LinkKey` for
   BR/EDR; `IdentityResolvingKey`, `LongTermKey`, `PeripheralLongTermKey` and
   `SlaveLongTermKey` for LE). Everything else in the file (services, name,

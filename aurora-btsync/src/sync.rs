@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Writes the pairings found in NVRAM into BlueZ's storage.
 //!
-//! A device with no BlueZ `info` file gets a new one. A device that already
+//! A device with no BlueZ `info` file gets a new one, unless it was synced
+//! before and then removed on Linux. A device that already
 //! has one gets its key groups replaced and everything else (services, name,
 //! appearance, connection parameters) kept, but only when macOS changed the
 //! keys since the last sync: the state file records a fingerprint of the
@@ -294,7 +295,7 @@ pub enum Outcome {
     /// macOS changed the keys, or the file lacked the services the device
     /// needs; the file was rewritten.
     Updated,
-    /// Nothing to do.
+    /// Nothing to do, or the device was removed on Linux.
     Unchanged,
 }
 
@@ -311,6 +312,15 @@ pub fn sync_device(
     let fp = fingerprint(dev);
 
     let outcome = match fs::read_to_string(&info) {
+        // Synced before with these keys, so the device was removed on Linux
+        // since: BlueZ deletes its directory then. It comes back when macOS
+        // pairs it again.
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound
+                && state.entries.get(&state_key) == Some(&fp) =>
+        {
+            Outcome::Unchanged
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             fs::DirBuilder::new()
                 .recursive(true)
@@ -385,6 +395,12 @@ pub fn sync(
     opts: &Options,
 ) -> Result<Report, String> {
     let adapter_dir = config.join(format_mac(&bt.adapter));
+    // Without the adapter's directory this is new storage (or another one,
+    // with `-c`), not one that devices were removed from.
+    if !adapter_dir.exists() {
+        let prefix = format!("{}/", format_mac(&bt.adapter));
+        state.entries.retain(|k, _| !k.starts_with(&prefix));
+    }
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -879,6 +895,50 @@ Services=00001800-0000-1000-8000-00805f9b34fb;00001812-0000-1000-8000-00805f9b34
         let r = run(&s, &bt, &ble, &FakeBluez::default());
         assert_eq!(r.changed.len(), 1);
         assert!(fs::read_to_string(&info).unwrap().contains("Key=707172737475767778797A7B7C7D7E7F"));
+    }
+
+    /// BlueZ deletes a device's directory when the user removes the device.
+    /// NVRAM still holds the pairing, which must not come back at each boot.
+    #[test]
+    fn a_device_removed_on_linux_stays_removed() {
+        let s = Scratch::new("forgotten");
+        let (bt, ble) = nvram(&[headphones()], &[sc_keyboard()]);
+        run(&s, &bt, &ble, &FakeBluez::default());
+        for mac in [headphones().mac, sc_keyboard().mac] {
+            fs::remove_dir_all(s.info(&mac).parent().unwrap()).unwrap();
+        }
+        let bluez = FakeBluez {
+            running: true,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let r = run(&s, &bt, &ble, &bluez);
+            assert!(r.changed.is_empty(), "{r:?}");
+            assert!(!s.info(&headphones().mac).exists());
+            assert!(!s.info(&sc_keyboard().mac).exists());
+        }
+        assert!(bluez.log.borrow().is_empty(), "no restart, no connect");
+
+        // Then macOS pairs the keyboard again: only that one comes back.
+        let mut kbd = sc_keyboard();
+        kbd.pltk.as_mut().unwrap().key = key(0x70);
+        let (bt, ble) = nvram(&[headphones()], &[kbd.clone()]);
+        let r = run(&s, &bt, &ble, &bluez);
+        assert_eq!(r.changed, vec![(kbd.mac, Transport::Le, Outcome::Added)]);
+        assert!(!s.info(&headphones().mac).exists());
+    }
+
+    /// Storage without the adapter's directory is new: everything is added.
+    #[test]
+    fn new_storage_gets_every_device_again() {
+        let s = Scratch::new("wiped");
+        let (bt, ble) = nvram(&[headphones()], &[sc_keyboard()]);
+        run(&s, &bt, &ble, &FakeBluez::default());
+        fs::remove_dir_all(adapter_dir(&s)).unwrap();
+        let r = run(&s, &bt, &ble, &FakeBluez::default());
+        assert_eq!(r.changed.len(), 2);
+        assert!(s.info(&headphones().mac).exists());
+        assert!(s.info(&sc_keyboard().mac).exists());
     }
 
     #[test]
