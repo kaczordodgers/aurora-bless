@@ -208,7 +208,16 @@ impl<'a> crate::Nvram<'a> for Nvram<'a> {
             let mut data = Vec::with_capacity(cloned.header.size());
             cloned.serialize(&mut data);
             if !self.partitions[new_active].empty() {
-                w.erase_if_needed(offset as u32, PARTITION_SIZE)
+                // The header of an older store goes last, so that an erase that is
+                // cut short leaves a bank that is still known as a store. A damaged
+                // one may be the newest: header first, or it could count again with
+                // a part of its records.
+                let head = match self.partitions[new_active] {
+                    Slot::Valid(_) => w.erase_size().min(PARTITION_SIZE),
+                    _ => 0,
+                };
+                w.erase_if_needed((offset + head) as u32, PARTITION_SIZE - head)
+                    .and_then(|()| w.erase_if_needed(offset as u32, head))
                     .map_err(Error::ApplyError)?;
             }
             write_marked(w, offset, &data, STORE_MARK).map_err(Error::ApplyError)?;
@@ -795,8 +804,13 @@ mod tests {
             if self.fail_erase {
                 return Err(std::io::Error::from_raw_os_error(13));
             }
-            for b in self.data.iter_mut().skip(offset as usize).take(size) {
-                *b = 0xFF;
+            if size == 0 {
+                return Ok(());
+            }
+            // One sector after the other, as the kernel does it.
+            for sector in self.data[offset as usize..][..size].chunks_mut(0x1000) {
+                self.power = self.power.checked_sub(1).ok_or(std::io::ErrorKind::Other)?;
+                sector.fill(0xFF);
             }
             self.erase_count += 1;
             Ok(())
@@ -1343,6 +1357,43 @@ mod tests {
                 }
             }
             assert!(seen[0] > 50 && seen[1] > 0, "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn test_interrupted_erase_leaves_a_store_or_a_blank_bank() {
+        let mut start = stores()[1].clone();
+        // The next bank holds an older store with records in every sector.
+        let old = make_v3_bank(0, b"b", &[b'o'; PARTITION_SIZE - 200]);
+        start[PARTITION_SIZE..].copy_from_slice(&old);
+        for sectors in 0..16 {
+            let (data, done) = change(&start, sectors, None);
+            assert!(!done);
+            let next = &data[PARTITION_SIZE..];
+            assert!(StoreHeader::parse(next).is_ok(), "{sectors} sectors erased");
+            assert_eq!(value(&data, b"a").as_deref(), Some(&b"before"[..]));
+            assert_eq!(value(&data, b"b").as_deref(), Some(&b"kept"[..]));
+            let (data, done) = change(&data, usize::MAX, None);
+            assert!(done);
+            assert_eq!(value(&data, b"a").as_deref(), Some(&b"after!"[..]));
+        }
+        assert_eq!(change(&start, 16, None).0[PARTITION_SIZE..], [0xFF; PARTITION_SIZE]);
+    }
+
+    #[test]
+    fn test_interrupted_erase_of_a_damaged_newer_store() {
+        let mut start = stores()[1].clone();
+        // Newer, but its second record is damaged, so the older store is in use.
+        let mut new = make_v3_bank(9, b"b", &[b'n'; 4096 - 24 - 36 - 2]);
+        let next = make_v3_bank(9, b"c", b"damaged");
+        new[4096..4200].copy_from_slice(&next[24..128]);
+        new[4096 + 36 + 2] ^= 1;
+        start[PARTITION_SIZE..].copy_from_slice(&new);
+        assert_eq!(value(&start, b"b").as_deref(), Some(&b"kept"[..]));
+        // It never becomes a valid store again that only lacks its later records.
+        for sectors in 0..16 {
+            let (data, _) = change(&start, sectors, None);
+            assert_eq!(value(&data, b"b").as_deref(), Some(&b"kept"[..]), "{sectors}");
         }
     }
 

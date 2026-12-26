@@ -99,6 +99,10 @@ pub fn nvram_parse<'a>(nvr: &'a [u8]) -> Result<Box<dyn Nvram<'a> + 'a>> {
 
 pub trait NvramWriter {
     fn erase_if_needed(&mut self, offset: u32, size: usize) -> std::io::Result<()>;
+    /// The smallest size that `erase_if_needed` can erase.
+    fn erase_size(&self) -> usize {
+        0x1000
+    }
     fn write_all(&mut self, offset: u32, buf: &[u8]) -> std::io::Result<()>;
     /// Read back what was written and fail if it is not `buf`.
     fn verify(&mut self, offset: u32, buf: &[u8]) -> std::io::Result<()>;

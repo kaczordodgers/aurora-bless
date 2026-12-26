@@ -120,6 +120,14 @@ where
         Ok(())
     }
 
+    fn erase_size(&self) -> usize {
+        let mut info = MtdInfoUser::default();
+        match unsafe { mtd_mem_get_info(self.as_raw_fd(), &mut info) } {
+            Ok(_) => info.erasesize as usize,
+            Err(_) => 0x1000, // not an MTD device: nothing is erased
+        }
+    }
+
     fn write_all(&mut self, offset: u32, buf: &[u8]) -> std::io::Result<()> {
         self.seek(SeekFrom::Start(offset as u64))?;
         self.write_all(buf)?;
